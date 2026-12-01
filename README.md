@@ -101,7 +101,7 @@ Prefixes and diagnostic traces may contain account information or document data.
 
 ## Hyprland and other tiling compositors
 
-Office runs through XWayland. The generated launchers give every app its own window class, `steam_app_office363_<app>` (`word`, `excel`, `powerpoint`, `onenote`), also set as `StartupWMClass`. Before, every window was `steam_app_default`, which many Hyprland configurations (caelestia, for example) tag as a game: idle inhibit while Office is open, tearing, forced fullscreen or a separate gaming workspace.
+Office runs through XWayland. The generated launchers give every app its own window class, `steam_app_office363_<app>` (`word`, `excel`, `powerpoint`, `outlook`, `onenote`), also set as `StartupWMClass`. Before, every window was `steam_app_default`, which many Hyprland configurations (caelestia, for example) tag as a game: idle inhibit while Office is open, tearing, forced fullscreen or a separate gaming workspace.
 
 Office draws its drop shadow as separate thin, untitled XWayland windows. Rules that keep them from taking focus and keep documents opaque (Hyprland Lua config):
 

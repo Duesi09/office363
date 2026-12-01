@@ -15,8 +15,6 @@ use tokio::process::Command;
 const SPPC_SHIM_BYTES: &[u8] = include_bytes!("../resources/sppc.dll");
 const OLE32_SHIM_BYTES: &[u8] = include_bytes!("../resources/ole32.dll");
 const INK_SHIM_BYTES: &[u8] = include_bytes!("../resources/ms365ink.dll");
-/// Activation entry for the Windows.Web.Http stand-ins + RoTransformError fix (shims/o363fix).
-const O363FIX_SHIM_BYTES: &[u8] = include_bytes!("../resources/o363fix.dll");
 /// Registers Click-to-Run's products with Wine's Windows Installer (spell checking etc.).
 const MSI_REGISTER_PY: &str = include_str!("../resources/msi-register.py");
 
@@ -181,12 +179,10 @@ fn install_shims(app: Option<&AppHandle>, pfx: &Path, proton_ole32: &Path) -> Re
         .map_err(|e| format!("ole32.dll write error: {}", e))?;
     write_replacing_symlink(&sys32.join("ms365shim.dll"), OLE32_SHIM_BYTES)
         .map_err(|e| format!("ms365shim.dll write error: {}", e))?;
-    write_replacing_symlink(&sys32.join("o363fix.dll"), O363FIX_SHIM_BYTES)
-        .map_err(|e| format!("o363fix.dll write error: {}", e))?;
     write_replacing_symlink(&sys32.join("ms365ink.dll"), INK_SHIM_BYTES)
         .map_err(|e| format!("ms365ink.dll write error: {}", e))?;
 
-    emit_log(app, ">>> 64-bit shims installed (sppc.dll, ole32.dll, ms365shim.dll, ms365ink.dll, o363fix.dll).");
+    emit_log(app, ">>> 64-bit shims installed (sppc.dll, ole32.dll, ms365shim.dll, ms365ink.dll).");
     Ok(())
 }
 
@@ -383,7 +379,11 @@ async fn register_click_to_run_msi(
     let output = cmd.arg("-I").arg(&script).arg(compat_dir).output().await;
     let reg = match output {
         Ok(o) if o.status.success() => {
-            emit_log(app, format!(">>> Windows Installer registration: {}", String::from_utf8_lossy(&o.stderr).trim()));
+            let summary = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            emit_log(app, format!(">>> Windows Installer registration: {}", summary));
+            if summary.contains("products=0") {
+                return;
+            }
             o.stdout
         }
         Ok(o) => {
@@ -565,7 +565,8 @@ fn build_office_fixes_reg(product_id: &str, has_d2d1_fix: bool) -> String {
 \"Segoe UI Bold\"=\"Selawik Bold\"\r\n\
 \"Segoe UI Light\"=\"Selawik Light\"\r\n\
 \"Segoe UI Semibold\"=\"Selawik Semibold\"\r\n\
-\"Segoe UI Semilight\"=\"Selawik Semilight\"\r\n\r\n\
+\"Segoe UI Semilight\"=\"Selawik Semilight\"\r\n\
+\"Segoe UI Symbol\"=\"DejaVu Sans\"\r\n\r\n\
 [HKEY_CURRENT_USER\\Software\\Microsoft\\Office\\16.0\\Common\\Identity]\r\n\
 \"EnableADAL\"=dword:00000001\r\n\
 \"DisableADALatopWAMOverride\"=dword:00000001\r\n\
@@ -649,27 +650,25 @@ fn build_office_fixes_reg(product_id: &str, has_d2d1_fix: bool) -> String {
 [HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements]\r\n\
 \"Segoe UI\"=-\r\n\
 \"Segoe UI Semibold\"=-\r\n\r\n\
-[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes]\r\n\
-\"Segoe UI Symbol\"=\"DejaVu Sans\"\r\n\r\n\
 [HKEY_CURRENT_USER\\Software\\Microsoft\\Office\\16.0\\Common\\Toolbars\\OneNote]\r\n\
 \"IsOneNoteSingleLineRibbonEnabled\"=dword:00000000\r\n\r\n\
 [HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Web.Http.Filters.HttpBaseProtocolFilter]\r\n\
-\"DllPath\"=\"C:\\\\windows\\\\system32\\\\o363fix.dll\"\r\n\
+\"DllPath\"=\"C:\\\\windows\\\\system32\\\\ms365shim.dll\"\r\n\
 \"ActivationType\"=dword:00000000\r\n\
 \"Threading\"=dword:00000000\r\n\
 \"TrustLevel\"=dword:00000000\r\n\r\n\
 [HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Web.Http.HttpClient]\r\n\
-\"DllPath\"=\"C:\\\\windows\\\\system32\\\\o363fix.dll\"\r\n\
+\"DllPath\"=\"C:\\\\windows\\\\system32\\\\ms365shim.dll\"\r\n\
 \"ActivationType\"=dword:00000000\r\n\
 \"Threading\"=dword:00000000\r\n\
 \"TrustLevel\"=dword:00000000\r\n\r\n\
 [HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Web.Http.HttpMethod]\r\n\
-\"DllPath\"=\"C:\\\\windows\\\\system32\\\\o363fix.dll\"\r\n\
+\"DllPath\"=\"C:\\\\windows\\\\system32\\\\ms365shim.dll\"\r\n\
 \"ActivationType\"=dword:00000000\r\n\
 \"Threading\"=dword:00000000\r\n\
 \"TrustLevel\"=dword:00000000\r\n\r\n\
 [HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Web.Http.HttpRequestMessage]\r\n\
-\"DllPath\"=\"C:\\\\windows\\\\system32\\\\o363fix.dll\"\r\n\
+\"DllPath\"=\"C:\\\\windows\\\\system32\\\\ms365shim.dll\"\r\n\
 \"ActivationType\"=dword:00000000\r\n\
 \"Threading\"=dword:00000000\r\n\
 \"TrustLevel\"=dword:00000000\r\n",
@@ -916,9 +915,10 @@ mod tests {
         let reg = build_office_fixes_reg("O365ProPlusRetail", true);
         // Proton's Times New Roman replacements for Segoe UI are deleted, not overwritten.
         assert!(reg.contains("[HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements]\r\n\"Segoe UI\"=-\r\n"));
+        assert!(reg.contains("\"Segoe UI Symbol\"=\"DejaVu Sans\"\r\n"));
         assert!(reg.contains("\"tabtip.exe\"=\"\"\r\n"));
         assert!(reg.contains("\"IsOneNoteSingleLineRibbonEnabled\"=dword:00000000"));
-        // Every Windows.Web.Http stand-in resolves to o363fix.dll with a valid .reg path.
+        // Every Windows.Web.Http stand-in resolves to ms365shim.dll with a valid .reg path.
         for class in [
             "Windows.Web.Http.Filters.HttpBaseProtocolFilter",
             "Windows.Web.Http.HttpClient",
@@ -926,7 +926,7 @@ mod tests {
             "Windows.Web.Http.HttpRequestMessage",
         ] {
             let key = format!(
-                "[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\{}]\r\n\"DllPath\"=\"C:\\\\windows\\\\system32\\\\o363fix.dll\"\r\n\"ActivationType\"=dword:00000000\r\n",
+                "[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\{}]\r\n\"DllPath\"=\"C:\\\\windows\\\\system32\\\\ms365shim.dll\"\r\n\"ActivationType\"=dword:00000000\r\n",
                 class
             );
             assert!(reg.contains(&key), "missing activation registration for {}", class);

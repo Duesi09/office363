@@ -23,6 +23,7 @@ let currentStep = 0;
 let systemInfo: SystemCheckResult | null = null;
 let detectedApps: DetectedApp[] = [];
 let installing = false;
+let pendingUninstallApps: string[] = [];
 let progressPercent = 0;
 let progressText = "Ready";
 let logs: string[] = [];
@@ -55,23 +56,22 @@ async function refreshXmlPreview() {
   if (pre) pre.textContent = xml;
 }
 
-async function startInstall() {
+async function startInstall(allowUninstall = false) {
   if (installing) return;
   // Click-to-Run removes every excluded app, including ones that are installed right now.
-  // Re-running the installer with an installed app unticked uninstalls it, so ask first.
-  await scanApps();
-  const removed = detectedApps
-    .map((d) => ALL_APPS.find((a) => a.id.toLowerCase() === d.id.toLowerCase()))
-    .filter((a): a is (typeof ALL_APPS)[number] => !!a && config.excluded_apps.includes(a.id));
-  if (
-    removed.length > 0 &&
-    !window.confirm(
-      `This will UNINSTALL ${removed.map((a) => a.label).join(", ")}: ` +
-        "they are installed now but unticked in the app selection.\n\nContinue anyway?",
-    )
-  ) {
-    return;
+  // Re-running the installer with an installed app unticked uninstalls it, so ask inline first.
+  if (!allowUninstall) {
+    await scanApps();
+    const removed = detectedApps
+      .map((d) => ALL_APPS.find((a) => a.id.toLowerCase() === d.id.toLowerCase()))
+      .filter((a): a is (typeof ALL_APPS)[number] => !!a && config.excluded_apps.includes(a.id));
+    if (removed.length > 0) {
+      pendingUninstallApps = removed.map((a) => a.label);
+      render();
+      return;
+    }
   }
+  pendingUninstallApps = [];
   installing = true;
   logs = [];
   progressPercent = 2;
@@ -261,9 +261,20 @@ function renderStep1(): string {
 }
 
 function renderStep2(): string {
+  const uninstallWarningHtml =
+    pendingUninstallApps.length > 0 && !installing
+      ? `<div class="code-box" style="margin-bottom:12px;border-color:var(--warn);color:var(--warn)">
+           <div><strong>Warning:</strong> This will UNINSTALL ${pendingUninstallApps.join(", ")} (currently installed, but unticked in step 2).</div>
+           <div style="display:flex;gap:8px;margin-top:10px">
+             <button class="danger" id="btn-confirm-uninstall">Uninstall and continue</button>
+             <button class="secondary" id="btn-dismiss-uninstall">Cancel</button>
+           </div>
+         </div>`
+      : "";
   return `
     <div class="card">
       <h2>3. Installation and live log</h2>
+      ${uninstallWarningHtml}
       <div style="display:flex;justify-content:space-between;font-size:0.88rem">
         <span>${progressText}</span>
         <span>${progressPercent}%</span>
@@ -426,11 +437,17 @@ function bindEvents() {
       } else if (!config.excluded_apps.includes(id)) {
         config.excluded_apps.push(id);
       }
+      pendingUninstallApps = [];
       refreshXmlPreview();
     };
   });
 
-  document.querySelector<HTMLButtonElement>("#btn-start")?.addEventListener("click", startInstall);
+  document.querySelector<HTMLButtonElement>("#btn-start")?.addEventListener("click", () => startInstall(false));
+  document.querySelector<HTMLButtonElement>("#btn-confirm-uninstall")?.addEventListener("click", () => startInstall(true));
+  document.querySelector<HTMLButtonElement>("#btn-dismiss-uninstall")?.addEventListener("click", () => {
+    pendingUninstallApps = [];
+    render();
+  });
   document.querySelector<HTMLButtonElement>("#btn-repair")?.addEventListener("click", startRepair);
   document.querySelector<HTMLButtonElement>("#btn-repair-4")?.addEventListener("click", startRepair);
   document.querySelector<HTMLButtonElement>("#btn-cancel")?.addEventListener("click", cancelInstall);
