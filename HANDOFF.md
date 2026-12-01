@@ -49,7 +49,7 @@ Regression probes in `shims/tests/` are x64 Windows programs. Run them with a co
 
 ## Compatibility decisions to preserve
 
-- `PROTON_VERB=run` prevents application launch and repair registry imports from waiting for unrelated background Office services.
+- `PROTON_VERB=run` is used for install/repair registry imports so they do not wait for unrelated background Office services.
 - Word launches with `/q` to avoid its splash-thread COM teardown problem.
 - Launchers disable Xalia with `PROTON_USE_XALIA=0` and use `DXVK_CONFIG="dxgi.syncInterval = 0"`.
 - Do not enable `PROTON_ENABLE_WAYLAND=1` by default: it previously broke Office Backstage interaction and AltGr input. XWayland was the working path.
@@ -58,11 +58,11 @@ Regression probes in `shims/tests/` are x64 Windows programs. Run them with a co
 - Native `msxml6` is needed for the ODT/AppX manifest handling path.
 - The ink COM shim supplies the OneNote ink interfaces needed to pass the Desktop Experience startup check.
 - The Direct2D fix and Selawik font setup address rendering; virtual GPUs without hardware Vulkan have additional display limitations.
-- Launchers use `PROTON_VERB=runinprefix` plus the DXVK overrides (`d3d11,d3d10core,d3d9,dxgi,d3d12,d3d12core=n`). With `run`, umu.exe forwards later launches to the first umu.exe and waits for an ACK (launches hang when it is gone) and apps keep a wine_threadpool thread at 100% CPU. `runinprefix` skips Proton's prefix setup, which is where the DXVK overrides come from; without them Office uses wined3d and the ribbon/title bar stay blank.
+- Launchers use `PROTON_VERB=runinprefix` plus the DXVK overrides (`d3d11,d3d10core,d3d9,dxgi,d3d12,d3d12core=n;lsteamclient=d`). With `run`, umu.exe forwards later launches to the first umu.exe and waits for an ACK (launches hang when it is gone) and apps keep a wine_threadpool thread at 100% CPU. `runinprefix` skips Proton's prefix setup, which is where the DXVK overrides come from; without them Office uses wined3d and the ribbon/title bar stay blank.
 - `GAMEID=umu-office363_<app>` sets the X11 class `steam_app_office363_<app>`. The suffix must not contain `-` (umu maps `umu-office363-word` to app id 0).
-- The `Windows.Web.Http` stand-ins in the ole32 shim are only reachable through `WindowsRuntime\ActivatableClassId` registrations. They point at `o363fix.dll`, which forwards `DllGetActivationFactory` to the active ole32.dll instance (the `ms365shim.dll` copy is passive; its function pointers are unset and activation would call NULL) and patches Wine's `combase!RoTransformError` stub. Without the registration OneNote's React Native thread throws `winrt::hresult_class_not_registered`, Office's crash handler runs and Wine continues the deliberate access violation forever (one core at 100%). Without the stub patch OneNote exits ~30 s after start.
+- The `Windows.Web.Http` stand-ins in `shims/ole32/shim.c` are registered under `WindowsRuntime\ActivatableClassId` with `ms365shim.dll` as `DllPath`. `resolve_winrt()` falls back to `GetProcAddress` when invoked through a passive shim instance, and `STUBPATCHES` patches Wine's `combase!RoTransformError` / `RoTransformErrorW` stubs when `combase.dll` loads. Without the registration OneNote's React Native thread throws `winrt::hresult_class_not_registered` and loops in Office's crash handler (one core at 100%); without the stub patch OneNote exits ~30 s after start.
 - `CoreMessagingXP.dll` (Microsoft.UI.Dispatching) is linked into system32: Office restricts its DLL search to system32 and its own folder.
-- Proofing tools and other optional parts are looked up through Windows Installer queries. `msi-register.py` registers Click-to-Run's products from `root\Integration\C2RManifest.*.xml` after install/repair; it writes REGEDIT4 with 8-bit `hex(7)` data because Wine's regedit reads `hex(7)` bytes in the .reg file's encoding.
+- Proofing tools and other optional parts are looked up through Windows Installer queries. `msi-register.py` parses `root\Integration\C2RManifest.*.xml` with `xml.etree.ElementTree` after install/repair and writes REGEDIT4 with 8-bit `cp1252` `hex(7)` data because Wine's regedit reads `hex(7)` bytes in the .reg file's encoding.
 - Proton adds `Fonts\Replacements` mapping `Segoe UI`/`Segoe UI Semibold` to Times New Roman; they override the Selawik substitution (serif UI text) and are deleted.
 - `tabtip.exe` (Proton's on-screen-keyboard helper) is disabled: its UI Automation use drives Office into a crash in `mso20win32client` (Excel).
 - OneNote uses the classic ribbon (`IsOneNoteSingleLineRibbonEnabled=0`); the single-line ribbon renders empty.

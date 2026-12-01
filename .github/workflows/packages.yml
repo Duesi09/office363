@@ -94,10 +94,9 @@ jobs:
           make -C shims/ole32 -B
           make -C shims/sppc -B
           make -C shims/inkobj -B
-          make -C shims/o363fix -B
           cp shims/inkobj/ms365ink.dll src-tauri/resources/ms365ink.dll
           file src-tauri/resources/*.dll | tee /tmp/shim-types.txt
-          test "$(grep -c 'PE32+.*x86-64' /tmp/shim-types.txt)" = 4
+          test "$(grep -c 'PE32+.*x86-64' /tmp/shim-types.txt)" = 3
       - name: Build AppImage, DEB and RPM once
         if: env.PACKAGE_BUILD == 'true'
         env:

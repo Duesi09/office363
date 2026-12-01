@@ -231,11 +231,27 @@ static FARPROC WINAPI my_GetProcAddress(HMODULE h, LPCSTR name)
     return NULL;
 }
 
+/* Wine's combase!RoTransformError / RoTransformErrorW are unimplemented stubs that raise
+ * EXCEPTION_WINE_STUB (OneNote exits ~30 s after start when React Native reports a refused
+ * Windows.Web.Http request). Return FALSE per the documented minimal behaviour. */
+static BOOL WINAPI my_RoTransformError(HRESULT old_error, HRESULT new_error, void *message)
+{
+    (void)old_error; (void)new_error; (void)message;
+    return FALSE;
+}
+static BOOL WINAPI my_RoTransformErrorW(HRESULT old_error, HRESULT new_error, UINT32 length, LPCWSTR message)
+{
+    (void)old_error; (void)new_error; (void)length; (void)message;
+    return FALSE;
+}
+
 /* Exported stubs to overwrite in place (12-byte "mov rax, imm64; jmp rax") when their DLL loads.
  * Unlike PATCHES these exist in the export table, but calling them aborts the process. */
 static const struct patch STUBPATCHES[] = {
-    { "oleacc.dll", "CreateStdAccessibleProxyW", (void *)my_CreateStdAccessibleProxyW },
-    { "oleacc.dll", "CreateStdAccessibleProxyA", (void *)my_CreateStdAccessibleProxyA },
+    { "oleacc.dll",  "CreateStdAccessibleProxyW", (void *)my_CreateStdAccessibleProxyW },
+    { "oleacc.dll",  "CreateStdAccessibleProxyA", (void *)my_CreateStdAccessibleProxyA },
+    { "combase.dll", "RoTransformError",          (void *)my_RoTransformError },
+    { "combase.dll", "RoTransformErrorW",         (void *)my_RoTransformErrorW },
 };
 #define NSTUBPATCHES (sizeof(STUBPATCHES) / sizeof(STUBPATCHES[0]))
 
@@ -466,9 +482,10 @@ static void resolve_winrt(void)
     HMODULE cb = GetModuleHandleA("combase.dll");
     if (!cb) cb = LoadLibraryA("combase.dll");
     if (!cb) return;
-    p_WindowsGetStringRawBuffer = (pWindowsGetStringRawBuffer)real_GetProcAddress(cb, "WindowsGetStringRawBuffer");
-    p_WindowsCreateString = (pWindowsCreateString)real_GetProcAddress(cb, "WindowsCreateString");
-    real_RoGetActivationFactory = (pRoGetActivationFactory)real_GetProcAddress(cb, "RoGetActivationFactory");
+    pGetProcAddress gpa = real_GetProcAddress ? real_GetProcAddress : GetProcAddress;
+    p_WindowsGetStringRawBuffer = (pWindowsGetStringRawBuffer)gpa(cb, "WindowsGetStringRawBuffer");
+    p_WindowsCreateString = (pWindowsCreateString)gpa(cb, "WindowsCreateString");
+    real_RoGetActivationFactory = (pRoGetActivationFactory)gpa(cb, "RoGetActivationFactory");
 }
 
 /* Windows.Data.Json.JsonObject statics (Parse/TryParse). Wine's windows.web has JsonValue statics
