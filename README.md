@@ -14,6 +14,14 @@ OneNote SharePoint notebook loading has required several compatibility fixes. No
 
 Known areas requiring further testing include minimize/restore rendering, keyboard layouts under KDE Wayland/XWayland and school or organization account workflows.
 
+Also tested on CachyOS with Hyprland (XWayland, Swiss German keyboard layout, school account with SharePoint class notebooks): Word, Excel, PowerPoint and OneNote start and idle at well under 1% CPU, OneNote notebooks sync, spell checking works for the installed proofing languages, and AltGr characters and dead keys work.
+
+Known limitations:
+
+- OneNote file printouts (inserted PDFs/documents) are stored as XPS and stay blank: Wine has no XPS rasterization service. Text, ink, images and tables display normally; open printouts in OneNote for the web.
+- OneNote's single-line ("simplified") ribbon is built with React Native/WinUI and stays empty under Wine. The installer switches OneNote to the classic ribbon; pin it open once with Ctrl+F1.
+- Re-running the installer with an installed app unticked uninstalls that app (Click-to-Run removes every excluded app). The GUI asks before doing that; the CLI refuses unless `--allow-uninstall` is given.
+
 ## Features
 
 - Four-step wizard: system checks, configuration, installation logs and desktop integration.
@@ -90,6 +98,21 @@ Default locations use the current user's XDG local data directory, normally:
 | `~/.local/share/applications/office363-*.desktop` | Application launchers |
 
 Prefixes and diagnostic traces may contain account information or document data. Keep them out of Git and redact logs before sharing them.
+
+## Hyprland and other tiling compositors
+
+Office runs through XWayland. The generated launchers give every app its own window class, `steam_app_office363_<app>` (`word`, `excel`, `powerpoint`, `onenote`), also set as `StartupWMClass`. Before, every window was `steam_app_default`, which many Hyprland configurations (caelestia, for example) tag as a game: idle inhibit while Office is open, tearing, forced fullscreen or a separate gaming workspace.
+
+Office draws its drop shadow as separate thin, untitled XWayland windows. Rules that keep them from taking focus and keep documents opaque (Hyprland Lua config):
+
+```lua
+local office = "steam_app_office363_.*"
+hl.window_rule({ match = { class = office, title = "^$", float = true },
+                 no_focus = true, no_shadow = true, no_blur = true, no_dim = true, rounding = 0, opaque = true })
+hl.window_rule({ match = { class = office }, opaque = true })
+```
+
+On scaled monitors XWayland scales Office up and it looks blurry. For sharp text set `xwayland:force_zero_scaling = true` and give Office the matching DPI (96 × monitor scale, e.g. 144 at 1.5) through `HKCU\Control Panel\Desktop\LogPixels`; Wine reads it when an app starts.
 
 ## Versioning and releases
 

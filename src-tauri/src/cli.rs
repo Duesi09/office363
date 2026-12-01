@@ -24,6 +24,7 @@ Options (where applicable):
   --product <ID>           O365ProPlusRetail | O365BusinessRetail | O365HomePremRetail
   --channel <CHANNEL>     Current | MonthlyEnterprise | SemiAnnual (default: Current)
   --exclude <APPS>         Comma-separated exclusions (default: Access,Publisher,Teams,OneDrive,Groove)
+  --allow-uninstall        Allow --exclude to remove apps that are currently installed
   -h, --help               Show this help"
     );
 }
@@ -71,6 +72,7 @@ pub fn maybe_run_cli() -> Option<i32> {
     let mut do_install = false;
     let mut do_repair = false;
     let mut do_launchers = false;
+    let mut allow_uninstall = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -99,6 +101,7 @@ pub fn maybe_run_cli() -> Option<i32> {
                 i += 1;
                 channel = args[i].clone();
             }
+            "--allow-uninstall" => allow_uninstall = true,
             "--exclude" if i + 1 < args.len() => {
                 i += 1;
                 excluded = args[i]
@@ -137,6 +140,19 @@ pub fn maybe_run_cli() -> Option<i32> {
     }
 
     if do_install {
+        // Click-to-Run uninstalls excluded apps that are currently installed. Refuse unless asked.
+        let removed: Vec<String> = crate::desktop::scan_installed_apps(prefix.clone())
+            .into_iter()
+            .filter(|a| excluded.iter().any(|x| x.eq_ignore_ascii_case(&a.id)))
+            .map(|a| a.name)
+            .collect();
+        if !removed.is_empty() && !allow_uninstall {
+            eprintln!(
+                "[ERROR] --exclude would UNINSTALL installed apps: {}. Remove them from --exclude, or pass --allow-uninstall.",
+                removed.join(", ")
+            );
+            return Some(1);
+        }
         let config = InstallConfig {
             prefix_path: prefix.clone(),
             wine_arch: "win64".to_string(),

@@ -15,6 +15,10 @@ use tokio::process::Command;
 const SPPC_SHIM_BYTES: &[u8] = include_bytes!("../resources/sppc.dll");
 const OLE32_SHIM_BYTES: &[u8] = include_bytes!("../resources/ole32.dll");
 const INK_SHIM_BYTES: &[u8] = include_bytes!("../resources/ms365ink.dll");
+/// Activation entry for the Windows.Web.Http stand-ins + RoTransformError fix (shims/o363fix).
+const O363FIX_SHIM_BYTES: &[u8] = include_bytes!("../resources/o363fix.dll");
+/// Registers Click-to-Run's products with Wine's Windows Installer (spell checking etc.).
+const MSI_REGISTER_PY: &str = include_str!("../resources/msi-register.py");
 
 pub struct InstallerState {
     pub cancelled: Arc<AtomicBool>,
@@ -177,10 +181,12 @@ fn install_shims(app: Option<&AppHandle>, pfx: &Path, proton_ole32: &Path) -> Re
         .map_err(|e| format!("ole32.dll write error: {}", e))?;
     write_replacing_symlink(&sys32.join("ms365shim.dll"), OLE32_SHIM_BYTES)
         .map_err(|e| format!("ms365shim.dll write error: {}", e))?;
+    write_replacing_symlink(&sys32.join("o363fix.dll"), O363FIX_SHIM_BYTES)
+        .map_err(|e| format!("o363fix.dll write error: {}", e))?;
     write_replacing_symlink(&sys32.join("ms365ink.dll"), INK_SHIM_BYTES)
         .map_err(|e| format!("ms365ink.dll write error: {}", e))?;
 
-    emit_log(app, ">>> 64-bit shims installed (sppc.dll, ole32.dll, ms365shim.dll, ms365ink.dll).");
+    emit_log(app, ">>> 64-bit shims installed (sppc.dll, ole32.dll, ms365shim.dll, ms365ink.dll, o363fix.dll).");
     Ok(())
 }
 
@@ -343,7 +349,58 @@ fn apply_post_install_fixes(app: Option<&AppHandle>, pfx: &Path) {
             }
         }
     }
+    // OneNote's React Native UI activates Microsoft.UI.Dispatching.DispatcherQueue, which lives in
+    // CoreMessagingXP.dll inside Office's WinAppSDK folder. Office restricts its DLL search to
+    // system32 and its own folder (SetDefaultDllDirectories), so link it into system32.
+    let cmxp = office16.join("WinAppSDK/CoreMessagingXP.dll");
+    let cmxp_link = drive_c.join("windows/system32/CoreMessagingXP.dll");
+    if cmxp.exists() && fs::symlink_metadata(&cmxp_link).is_err() {
+        let _ = symlink(&cmxp, &cmxp_link);
+    }
     emit_log(app, ">>> VFS mirroring and DLL linking complete.");
+}
+
+/// Office looks up its proofing tools (spell checker, thesaurus, hyphenation) and other optional
+/// parts through Windows Installer queries (MsiProvideQualifiedComponent, MsiQueryFeatureState).
+/// On Windows Click-to-Run answers them virtually; under Wine nothing is registered, so Word shows
+/// "MISSING PROOFING TOOLS" and never underlines a typo. Generate the registration from
+/// Click-to-Run's manifests (root\\Integration\\C2RManifest.*.xml) and import it.
+async fn register_click_to_run_msi(
+    app: Option<&AppHandle>,
+    cancelled: &Arc<AtomicBool>,
+    umu_str: &str,
+    envs: &[(&str, &str)],
+    compat_dir: &Path,
+    work_dir: &Path,
+) {
+    let script = work_dir.join("msi-register.py");
+    if let Err(e) = fs::write(&script, MSI_REGISTER_PY) {
+        emit_log(app, format!(">>> Note: Windows Installer registration skipped ({})", e));
+        return;
+    }
+    let mut cmd = tokio::process::Command::new("python3");
+    crate::runner::sanitize_child_env_tokio(&mut cmd); // AppImage Python variables break host python3
+    let output = cmd.arg("-I").arg(&script).arg(compat_dir).output().await;
+    let reg = match output {
+        Ok(o) if o.status.success() => {
+            emit_log(app, format!(">>> Windows Installer registration: {}", String::from_utf8_lossy(&o.stderr).trim()));
+            o.stdout
+        }
+        Ok(o) => {
+            emit_log(app, format!(">>> Note: Windows Installer registration skipped: {}", String::from_utf8_lossy(&o.stderr).trim()));
+            return;
+        }
+        Err(e) => {
+            emit_log(app, format!(">>> Note: Windows Installer registration skipped (python3: {})", e));
+            return;
+        }
+    };
+    let reg_path = work_dir.join("c2r_msi.reg");
+    if fs::write(&reg_path, reg).is_err() {
+        return;
+    }
+    let reg_str = reg_path.to_string_lossy().to_string();
+    let _ = run_streamed(app, cancelled, umu_str, &["regedit", "/S", &reg_str], envs, None).await;
 }
 
 async fn kill_proton_wineserver(proton_dir: &Path, pfx: &Path) {
@@ -584,10 +641,38 @@ fn build_office_fixes_reg(product_id: &str, has_d2d1_fix: bool) -> String {
 \"msvcp140_atomic_wait\"=\"native,builtin\"\r\n\
 \"msvcp140_codecvt_ids\"=\"native,builtin\"\r\n\
 \"concrt140\"=\"native,builtin\"\r\n\
+\"tabtip.exe\"=\"\"\r\n\
 \r\n\
 [HKEY_CURRENT_USER\\Software\\Wine\\AppDefaults\\ONENOTE.EXE\\DllOverrides]\r\n\
 \"webservices\"=\"native,builtin\"\r\n\
-\"xmllite\"=\"native,builtin\"\r\n",
+\"xmllite\"=\"native,builtin\"\r\n\r\n\
+[HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements]\r\n\
+\"Segoe UI\"=-\r\n\
+\"Segoe UI Semibold\"=-\r\n\r\n\
+[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes]\r\n\
+\"Segoe UI Symbol\"=\"DejaVu Sans\"\r\n\r\n\
+[HKEY_CURRENT_USER\\Software\\Microsoft\\Office\\16.0\\Common\\Toolbars\\OneNote]\r\n\
+\"IsOneNoteSingleLineRibbonEnabled\"=dword:00000000\r\n\r\n\
+[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Web.Http.Filters.HttpBaseProtocolFilter]\r\n\
+\"DllPath\"=\"C:\\\\windows\\\\system32\\\\o363fix.dll\"\r\n\
+\"ActivationType\"=dword:00000000\r\n\
+\"Threading\"=dword:00000000\r\n\
+\"TrustLevel\"=dword:00000000\r\n\r\n\
+[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Web.Http.HttpClient]\r\n\
+\"DllPath\"=\"C:\\\\windows\\\\system32\\\\o363fix.dll\"\r\n\
+\"ActivationType\"=dword:00000000\r\n\
+\"Threading\"=dword:00000000\r\n\
+\"TrustLevel\"=dword:00000000\r\n\r\n\
+[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Web.Http.HttpMethod]\r\n\
+\"DllPath\"=\"C:\\\\windows\\\\system32\\\\o363fix.dll\"\r\n\
+\"ActivationType\"=dword:00000000\r\n\
+\"Threading\"=dword:00000000\r\n\
+\"TrustLevel\"=dword:00000000\r\n\r\n\
+[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Web.Http.HttpRequestMessage]\r\n\
+\"DllPath\"=\"C:\\\\windows\\\\system32\\\\o363fix.dll\"\r\n\
+\"ActivationType\"=dword:00000000\r\n\
+\"Threading\"=dword:00000000\r\n\
+\"TrustLevel\"=dword:00000000\r\n",
         klid, product_id, d2d1_override
     )
 }
@@ -631,6 +716,7 @@ pub async fn run_repair(
     fs::write(&reg_path, reg_content).map_err(|e| format!("Registry file error: {}", e))?;
     let reg_str = reg_path.to_string_lossy().to_string();
     run_streamed(app_ref, &cancelled, &umu_str, &["regedit", "/S", &reg_str], &envs, None).await?;
+    register_click_to_run_msi(app_ref, &cancelled, &umu_str, &envs, &compat_dir, &work_dir).await;
 
     let webview2_dir = pfx_dir.join("drive_c/Program Files (x86)/Microsoft/EdgeWebView");
     if !webview2_dir.exists() {
@@ -814,8 +900,36 @@ pub async fn run_installation(
     kill_proton_wineserver(&runner.proton_dir, &pfx_dir).await;
     apply_post_install_fixes(app_ref, &pfx_dir);
     install_shims(app_ref, &pfx_dir, &runner.proton_ole32)?;
+    register_click_to_run_msi(app_ref, &cancelled, &umu_str, &envs, &compat_dir, &work_dir).await;
 
     emit_progress(app_ref, "Installation complete", 100);
     emit_log(app_ref, ">>> Done! Check desktop integration in the next step.");
     Ok("Installation complete".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_office_fixes_reg;
+
+    #[test]
+    fn office_fixes_reg_contains_compatibility_fixes() {
+        let reg = build_office_fixes_reg("O365ProPlusRetail", true);
+        // Proton's Times New Roman replacements for Segoe UI are deleted, not overwritten.
+        assert!(reg.contains("[HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements]\r\n\"Segoe UI\"=-\r\n"));
+        assert!(reg.contains("\"tabtip.exe\"=\"\"\r\n"));
+        assert!(reg.contains("\"IsOneNoteSingleLineRibbonEnabled\"=dword:00000000"));
+        // Every Windows.Web.Http stand-in resolves to o363fix.dll with a valid .reg path.
+        for class in [
+            "Windows.Web.Http.Filters.HttpBaseProtocolFilter",
+            "Windows.Web.Http.HttpClient",
+            "Windows.Web.Http.HttpMethod",
+            "Windows.Web.Http.HttpRequestMessage",
+        ] {
+            let key = format!(
+                "[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\{}]\r\n\"DllPath\"=\"C:\\\\windows\\\\system32\\\\o363fix.dll\"\r\n\"ActivationType\"=dword:00000000\r\n",
+                class
+            );
+            assert!(reg.contains(&key), "missing activation registration for {}", class);
+        }
+    }
 }

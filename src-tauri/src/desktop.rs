@@ -28,6 +28,35 @@ fn find_office_root(prefix: &Path) -> Vec<PathBuf> {
     candidates.into_iter().filter(|p| p.exists()).collect()
 }
 
+/// Environment for starting an Office app from the launchers and the GUI.
+///
+/// * `PROTON_VERB=runinprefix` starts the app directly. With `run`, Proton's umu.exe forwards
+///   every later launch to the session's first umu.exe and waits for an acknowledgement; when
+///   that first instance is gone or busy, new launches hang, and apps started this way keep a
+///   wine_threadpool thread spinning at 100% CPU.
+/// * `runinprefix` skips Proton's prefix setup, which is where the DXVK overrides are added.
+///   Without them Office falls back to wined3d and the ribbon, title bar and icons stay blank,
+///   so they are passed explicitly (same set Proton uses for `run`).
+/// * `GAMEID=umu-office363_<app>` gives every app its own X11 window class
+///   (`steam_app_office363_<app>`, used as `StartupWMClass`). Without it all Office windows are
+///   `steam_app_default`, which tiling compositors' default rules treat as a game (Hyprland
+///   configs such as caelestia: idle inhibit, tearing, forced fullscreen). The suffix must not
+///   contain `-`: umu turns `umu-office363-word` into app id 0.
+const DXVK_OVERRIDES: &str = "d3d11=n;d3d10core=n;d3d9=n;dxgi=n;d3d12=n;d3d12core=n;lsteamclient=d";
+
+fn app_env(prefix_path: &str, app_id: &str) -> Vec<(String, String)> {
+    let runner = default_runner_paths();
+    vec![
+        ("PROTONPATH".into(), runner.proton_dir.to_string_lossy().into_owned()),
+        ("WINEPREFIX".into(), prefix_path.to_string()),
+        ("PROTON_VERB".into(), "runinprefix".into()),
+        ("WINEDLLOVERRIDES".into(), DXVK_OVERRIDES.into()),
+        ("PROTON_USE_XALIA".into(), "0".into()),
+        ("DXVK_CONFIG".into(), "dxgi.syncInterval = 0".into()),
+        ("GAMEID".into(), format!("umu-office363_{}", app_id)),
+    ]
+}
+
 fn desktop_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".local/share"))
@@ -70,14 +99,18 @@ pub fn create_desktop_entries(prefix_path: String) -> Result<usize, String> {
     let mut count = 0;
     for app in apps {
         let extra_arg = if app.id == "word" { " /q" } else { "" };
+        let env: String = app_env(&prefix_path, &app.id)
+            .iter()
+            .map(|(k, v)| format!("{}=\"{}\" ", k, v))
+            .collect();
         let content = format!(
-            "[Desktop Entry]\nType=Application\nName={}\nExec=env PROTONPATH=\"{}\" WINEPREFIX=\"{}\" PROTON_VERB=run PROTON_USE_XALIA=0 DXVK_CONFIG=\"dxgi.syncInterval = 0\" \"{}\" \"{}\"{}\nIcon=application-x-ms-dos-executable\nCategories=Office;\nTerminal=false\n",
+            "[Desktop Entry]\nType=Application\nName={}\nExec=env {}\"{}\" \"{}\"{}\nIcon=application-x-ms-dos-executable\nStartupWMClass=steam_app_office363_{}\nCategories=Office;\nTerminal=false\n",
             app.name,
-            runner.proton_dir.display(),
-            prefix_path,
+            env,
             runner.umu_run.display(),
             app.exe_path,
-            extra_arg
+            extra_arg,
+            app.id
         );
         let file_path = apps_dir.join(format!("office363-{}.desktop", app.id));
         fs::write(&file_path, content).map_err(|e| format!("Write error: {}", e))?;
@@ -104,11 +137,12 @@ pub fn launch_wine_tool(prefix_path: String, tool: String) -> Result<(), String>
 
     let mut cmd = Command::new(&runner.umu_run);
     crate::runner::sanitize_child_env_std(&mut cmd);
-    cmd.env("PROTONPATH", &runner.proton_dir)
-        .env("WINEPREFIX", &prefix_path)
-        .env("PROTON_VERB", "run")
-        .env("PROTON_USE_XALIA", "0")
-        .env("DXVK_CONFIG", "dxgi.syncInterval = 0");
+    let app_id = OFFICE_APPS
+        .iter()
+        .find(|(_, _, exe)| tool.to_uppercase().ends_with(exe))
+        .map(|(id, _, _)| *id)
+        .unwrap_or("tool");
+    cmd.envs(app_env(&prefix_path, app_id));
 
     if tool == "winecfg" {
         cmd.arg("winecfg");

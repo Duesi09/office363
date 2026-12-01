@@ -57,6 +57,21 @@ async function refreshXmlPreview() {
 
 async function startInstall() {
   if (installing) return;
+  // Click-to-Run removes every excluded app, including ones that are installed right now.
+  // Re-running the installer with an installed app unticked uninstalls it, so ask first.
+  await scanApps();
+  const removed = detectedApps
+    .map((d) => ALL_APPS.find((a) => a.id.toLowerCase() === d.id.toLowerCase()))
+    .filter((a): a is (typeof ALL_APPS)[number] => !!a && config.excluded_apps.includes(a.id));
+  if (
+    removed.length > 0 &&
+    !window.confirm(
+      `This will UNINSTALL ${removed.map((a) => a.label).join(", ")}: ` +
+        "they are installed now but unticked in the app selection.\n\nContinue anyway?",
+    )
+  ) {
+    return;
+  }
   installing = true;
   logs = [];
   progressPercent = 2;
