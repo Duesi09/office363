@@ -196,8 +196,19 @@ pub fn maybe_run_cli() -> Option<i32> {
         match rt.block_on(run_repair(None, prefix.clone(), product)) {
             Ok(msg) => {
                 println!(">>> {}", msg);
-                match create_desktop_entries(prefix) {
-                    Ok(n) => println!(">>> {} desktop launchers updated.", n),
+                match crate::desktop::update_matching_desktop_entries(prefix) {
+                    Ok((updated, skipped)) if updated > 0 => {
+                        println!(">>> {} desktop launchers updated.", updated);
+                        if skipped > 0 {
+                            println!(">>> {} desktop launchers pointing to another prefix were left unchanged.", skipped);
+                        }
+                    }
+                    Ok((0, skipped)) if skipped > 0 => {
+                        println!(">>> {} existing desktop launchers point to another prefix and were left unchanged (use --create-launchers to repoint them).", skipped);
+                    }
+                    Ok(_) => {
+                        println!(">>> No existing desktop launchers for this prefix (use --create-launchers to create them).");
+                    }
                     Err(e) => eprintln!(">>> Desktop launcher warning: {}", e),
                 }
             }

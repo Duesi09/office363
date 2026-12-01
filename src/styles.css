@@ -150,6 +150,26 @@ select {
   white-space: pre-wrap;
 }
 
+.warn-banner {
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+
+.warn-banner strong {
+  color: var(--warn);
+}
+
+.warn-banner-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
 .log-box {
   height: 280px;
   overflow-y: auto;

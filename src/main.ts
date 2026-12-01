@@ -263,9 +263,9 @@ function renderStep1(): string {
 function renderStep2(): string {
   const uninstallWarningHtml =
     pendingUninstallApps.length > 0 && !installing
-      ? `<div class="code-box" style="margin-bottom:12px;border-color:var(--warn);color:var(--warn)">
+      ? `<div class="warn-banner">
            <div><strong>Warning:</strong> This will UNINSTALL ${pendingUninstallApps.join(", ")} (currently installed, but unticked in step 2).</div>
-           <div style="display:flex;gap:8px;margin-top:10px">
+           <div class="warn-banner-actions">
              <button class="danger" id="btn-confirm-uninstall">Uninstall and continue</button>
              <button class="secondary" id="btn-dismiss-uninstall">Cancel</button>
            </div>

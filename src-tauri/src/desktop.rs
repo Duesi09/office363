@@ -89,6 +89,50 @@ pub fn scan_installed_apps(prefix_path: String) -> Vec<DetectedApp> {
         .collect()
 }
 
+fn render_desktop_entry(app: &DetectedApp, prefix_path: &str, umu_run: &Path) -> String {
+    let extra_arg = if app.id == "word" { " /q" } else { "" };
+    let env: String = app_env(prefix_path, &app.id)
+        .iter()
+        .map(|(k, v)| format!("{}=\"{}\" ", k, v))
+        .collect();
+    format!(
+        "[Desktop Entry]\nType=Application\nName={}\nExec=env {}\"{}\" \"{}\"{}\nIcon=application-x-ms-dos-executable\nStartupWMClass=steam_app_office363_{}\nCategories=Office;\nTerminal=false\n",
+        app.name,
+        env,
+        umu_run.display(),
+        app.exe_path,
+        extra_arg,
+        app.id
+    )
+}
+
+fn normalize_prefix_path(path: &str) -> PathBuf {
+    let p = Path::new(path);
+    fs::canonicalize(p).unwrap_or_else(|_| {
+        let trimmed = path.trim_end_matches('/');
+        PathBuf::from(if trimmed.is_empty() { path } else { trimmed })
+    })
+}
+
+fn launcher_matches_prefix(desktop_content: &str, target_prefix: &str) -> bool {
+    let expected = normalize_prefix_path(target_prefix);
+    let Some(exec_line) = desktop_content.lines().find(|l| l.starts_with("Exec=")) else {
+        return false;
+    };
+    let Some(rest) = exec_line.split("WINEPREFIX=").nth(1) else {
+        return false;
+    };
+    let existing = if let Some(quoted) = rest.strip_prefix('"') {
+        match quoted.split_once('"') {
+            Some((val, _)) => val,
+            None => return false,
+        }
+    } else {
+        rest.split_whitespace().next().unwrap_or("")
+    };
+    !existing.is_empty() && normalize_prefix_path(existing) == expected
+}
+
 #[tauri::command]
 pub fn create_desktop_entries(prefix_path: String) -> Result<usize, String> {
     let apps = scan_installed_apps(prefix_path.clone());
@@ -98,26 +142,39 @@ pub fn create_desktop_entries(prefix_path: String) -> Result<usize, String> {
 
     let mut count = 0;
     for app in apps {
-        let extra_arg = if app.id == "word" { " /q" } else { "" };
-        let env: String = app_env(&prefix_path, &app.id)
-            .iter()
-            .map(|(k, v)| format!("{}=\"{}\" ", k, v))
-            .collect();
-        let content = format!(
-            "[Desktop Entry]\nType=Application\nName={}\nExec=env {}\"{}\" \"{}\"{}\nIcon=application-x-ms-dos-executable\nStartupWMClass=steam_app_office363_{}\nCategories=Office;\nTerminal=false\n",
-            app.name,
-            env,
-            runner.umu_run.display(),
-            app.exe_path,
-            extra_arg,
-            app.id
-        );
+        let content = render_desktop_entry(&app, &prefix_path, &runner.umu_run);
         let file_path = apps_dir.join(format!("office363-{}.desktop", app.id));
         fs::write(&file_path, content).map_err(|e| format!("Write error: {}", e))?;
         count += 1;
     }
 
     Ok(count)
+}
+
+/// Update only existing Office363 launchers that already target `prefix_path`.
+/// Avoids repointing the user's menu entries when repairing a secondary or test prefix.
+pub fn update_matching_desktop_entries(prefix_path: String) -> Result<(usize, usize), String> {
+    let apps = scan_installed_apps(prefix_path.clone());
+    let apps_dir = desktop_dir();
+    let runner = default_runner_paths();
+
+    let mut updated = 0;
+    let mut skipped = 0;
+    for app in apps {
+        let file_path = apps_dir.join(format!("office363-{}.desktop", app.id));
+        let Ok(existing) = fs::read_to_string(&file_path) else {
+            continue;
+        };
+        if !launcher_matches_prefix(&existing, &prefix_path) {
+            skipped += 1;
+            continue;
+        }
+        let content = render_desktop_entry(&app, &prefix_path, &runner.umu_run);
+        fs::write(&file_path, content).map_err(|e| format!("Write error: {}", e))?;
+        updated += 1;
+    }
+
+    Ok((updated, skipped))
 }
 
 #[tauri::command]
@@ -155,4 +212,33 @@ pub fn launch_wine_tool(prefix_path: String, tool: String) -> Result<(), String>
 
     cmd.spawn().map_err(|e| format!("Launch error: {}", e))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launcher_matches_prefix;
+
+    #[test]
+    fn launcher_prefix_matching_protects_other_prefixes_and_custom_launchers() {
+        let entry = "[Desktop Entry]\nType=Application\nExec=env PROTONPATH=\"/p\" WINEPREFIX=\"/home/user/.local/share/office363/proton_prefix\" PROTON_VERB=\"runinprefix\" \"/u\" \"/e\"\n";
+        assert!(launcher_matches_prefix(
+            entry,
+            "/home/user/.local/share/office363/proton_prefix"
+        ));
+        assert!(launcher_matches_prefix(
+            entry,
+            "/home/user/.local/share/office363/proton_prefix/"
+        ));
+        assert!(!launcher_matches_prefix(
+            entry,
+            "/home/user/.local/share/office363/proton_prefix_copy"
+        ));
+        assert!(!launcher_matches_prefix(entry, "/tmp/test-prefix"));
+
+        let custom = "[Desktop Entry]\nType=Application\nExec=/usr/local/bin/my-office-wrapper word\n";
+        assert!(!launcher_matches_prefix(
+            custom,
+            "/home/user/.local/share/office363/proton_prefix"
+        ));
+    }
 }
